@@ -75,8 +75,8 @@ assets/functions/base64_pdf.php   (solo funciones; protegido con GD_APP y .htacc
 
 ```
 decodificador-jwt.html + assets/js/jwt.js
-   │  decodificación visual en el navegador (Base64URL + JSON, sin claves)
-   │  fetch POST solo en: decode (claims, al pegar), verify y encode
+   │  decodificación y análisis de claims en el navegador: el token no se envía al pegarlo
+   │  fetch POST solo al pulsar «Verificar firma» (verify) o «Generar JWT» (encode)
    ▼
 jwtcontroller.php   (mismos guardas que base64: POST · mismo origen · X-Requested-With · 60 peticiones/10 min por IP)
    ▼
