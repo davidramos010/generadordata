@@ -57,6 +57,8 @@
         try { r.header = JSON.parse(b64urlToText(partes[0])); } catch (e) { r.error = 'El encabezado no es Base64URL con JSON válido.'; return r; }
         try { r.payload = JSON.parse(b64urlToText(partes[1])); } catch (e) { r.error = 'La carga útil no es Base64URL con JSON válido.'; return r; }
         if (!r.header || typeof r.header !== 'object' || Array.isArray(r.header)) r.error = 'El encabezado no es un objeto JSON.';
+        else if (!r.payload || typeof r.payload !== 'object' || Array.isArray(r.payload)) r.error = 'La carga útil no es un objeto JSON.';
+        else if (!/^((HS|RS|ES|PS)(256|384|512)|EdDSA|none)$/.test(r.header.alg)) r.error = 'El algoritmo (alg) del encabezado falta o no es un algoritmo JWS conocido.';
         return r;
     }
 
@@ -153,7 +155,6 @@
     var modoPub = $('modePublicKey'), modoJwks = $('modeJwks');
     var verifyBtn = $('btnVerify');
     var exampleSel = $('jwtExample');
-    var decodeTimer = null;
     var current = null;
 
     function resetVerify() {
@@ -191,7 +192,7 @@
             var td2 = document.createElement('td');
             td2.className = 'gd-claim-value';
             td2.textContent = typeof c.value === 'string' ? c.value : JSON.stringify(c.value);
-            if (c.date) {
+            if (c.date !== undefined) {
                 var fecha = document.createElement('small');
                 fecha.textContent = new Date(c.date).toLocaleString('es-ES') + ' · ' + relativo(c.relative);
                 td2.appendChild(fecha);
@@ -222,12 +223,63 @@
         claimsBox.hidden = false;
     }
 
-    function serverDecode(token) {
-        post({ action: 'decode', token: token }).then(function (data) {
-            if (cleanToken(tokIn.value) !== token) return;
-            if (data.ok) renderClaims(data);
-            else showAlert(tokAlert, 'error', data.message);
+    // Mismo análisis que gd_jwt_claims() en assets/functions/jwt.php, sin enviar el token al servidor.
+    var CLAIMS = {
+        iss: ["Emisor", "Quién emitió el token, normalmente el servidor de autorización."],
+        sub: ["Sujeto", "A quién se refiere el token, normalmente el ID del usuario."],
+        aud: ["Audiencia", "Destinatarios que deben aceptar el token (una o varias APIs o aplicaciones)."],
+        exp: ["Caducidad", "A partir de este momento el token deja de ser válido."],
+        nbf: ["No antes de", "El token no es válido antes de este momento."],
+        iat: ["Emitido en", "Momento en que se creó el token."],
+        jti: ["ID del token", "Identificador único del token; sirve para evitar que se reutilice."],
+        scope: ["Alcance", "Permisos concedidos al token."],
+        azp: ["Parte autorizada", "Cliente al que se emitió el token (OpenID Connect)."],
+        nonce: ["Nonce", "Valor de un solo uso que liga el ID token a la petición de inicio de sesión."],
+        auth_time: ["Hora de autenticación", "Cuándo se autenticó el usuario."]
+    };
+    var FECHAS = ['exp', 'nbf', 'iat', 'auth_time'];
+
+    function esNumerico(v) {
+        return (typeof v === 'number' && isFinite(v)) || (typeof v === 'string' && v.trim() !== '' && isFinite(Number(v)));
+    }
+
+    function analizarClaims(header, payload) {
+        var ahora = Math.floor(Date.now() / 1000);
+        var definido = function (k) { return payload[k] !== undefined && payload[k] !== null; };
+        var avisos = [];
+        var estado = 'valid';
+
+        var claims = Object.keys(payload).map(function (k) {
+            var info = Object.prototype.hasOwnProperty.call(CLAIMS, k) ? CLAIMS[k] : null;
+            var fila = {
+                claim: k,
+                label: info ? info[0] : 'Personalizado',
+                description: info ? info[1] : 'Claim propio de la aplicación que emitió el token.',
+                value: payload[k]
+            };
+            if (FECHAS.indexOf(k) !== -1 && esNumerico(payload[k])) {
+                var seg = Math.trunc(Number(payload[k]));
+                fila.date = seg * 1000;
+                fila.relative = seg - ahora;
+            }
+            return fila;
         });
+
+        if (header.alg === 'none') avisos.push('El token usa alg "none": no tiene firma y cualquiera puede modificarlo. Nunca debe aceptarse.');
+        if (definido('exp') && !esNumerico(payload.exp)) {
+            avisos.push('El claim exp no es una fecha numérica (segundos desde 1970), así que el token no caduca de forma fiable.');
+        } else if (definido('exp') && Math.trunc(Number(payload.exp)) <= ahora) {
+            estado = 'expired';
+        }
+        if (estado === 'valid' && definido('nbf') && esNumerico(payload.nbf) && Number(payload.nbf) > ahora) estado = 'not_yet_valid';
+        if (definido('iat') && esNumerico(payload.iat) && Number(payload.iat) > ahora + 60) {
+            avisos.push('La fecha de emisión (iat) está en el futuro: revisa el reloj del sistema que generó el token.');
+        }
+        if (!definido('exp')) avisos.push('El token no tiene caducidad (exp): si se filtra, seguirá sirviendo indefinidamente.');
+        if (/^PS(256|384|512)$/.test(header.alg)) {
+            avisos.push('Los tokens ' + header.alg + ' (RSA-PSS) se pueden decodificar, pero esta herramienta no verifica su firma.');
+        }
+        return { claims: claims, token_status: estado, warnings: avisos };
     }
 
     function onTokenChange() {
@@ -236,7 +288,6 @@
         tokAlert.hidden = true;
         claimsBox.hidden = true;
         resetVerify();
-        clearTimeout(decodeTimer);
 
         if (!token) {
             tokColor.textContent = '';
@@ -258,7 +309,7 @@
         current = r;
         algLabel.textContent = String(r.header.alg || '—');
         setKeyMode(r.header.alg);
-        decodeTimer = setTimeout(function () { serverDecode(token); }, 600);
+        renderClaims(analizarClaims(r.header, r.payload));
     }
 
     tokIn.addEventListener('input', onTokenChange);
@@ -283,6 +334,7 @@
 
         setBusy(verifyBtn, true);
         post(datos).then(function (data) {
+            if (cleanToken(tokIn.value) !== token) return;
             if (!data.ok) {
                 sigBadge.className = 'gd-sig gd-sig-bad';
                 sigBadge.textContent = 'No se pudo verificar';

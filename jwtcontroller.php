@@ -3,7 +3,7 @@
  * jwtcontroller.php
  * Enrutador AJAX del decodificador/codificador JWT
  * (decodificador-jwt.html → aquí → assets/functions/jwt.php).
- * Acciones: decode, verify y encode. Nunca se registran tokens ni claves.
+ * Acciones: verify y encode. Nunca se registran tokens ni claves.
  */
 
 define('GD_APP', true);
@@ -50,9 +50,6 @@ try {
     }
 
     switch ($_POST['action'] ?? '') {
-        case 'decode':
-            $r = gd_jwt_decode(campo('token'));
-            break;
         case 'verify':
             $r = gd_jwt_verify(campo('token'), material(campo('key_type')));
             break;
